@@ -9,7 +9,7 @@ import { Store } from '../src/store.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-test('stdio MCP exposes only selected chats and their messages', async () => {
+test('stdio MCP follows focused and all modes, including changes while running', async () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'what2read-mcp-'));
   const store = new Store(directory);
   store.discover([{ id: 'uat@g.us', subject: 'Client UAT' }, { id: 'other@g.us', subject: 'Other' }]);
@@ -61,6 +61,19 @@ test('stdio MCP exposes only selected chats and their messages', async () => {
     assert.equal(JSON.parse(search.result.content[0].text).length, 1);
     const denied = await request('tools/call', { name: 'read_messages', arguments: { chatId: 'other@g.us' } });
     assert.equal(denied.result.isError, true);
+    store.setMode('all');
+    store.capture({ key: { id: '2', remoteJid: 'future@lid' }, messageTimestamp: 200, message: { conversation: 'MOT private issue' } });
+    const all = await request('tools/call', { name: 'selected_chats', arguments: {} });
+    assert.equal(JSON.parse(all.result.content[0].text).length, 3);
+    const allSearch = await request('tools/call', { name: 'search_messages', arguments: { query: 'MOT' } });
+    assert.equal(JSON.parse(allSearch.result.content[0].text).length, 2);
+    const future = await request('tools/call', { name: 'read_messages', arguments: { chatId: 'future@lid' } });
+    assert.equal(JSON.parse(future.result.content[0].text)[0].text, 'MOT private issue');
+    store.setMode('focused');
+    const focusedSearch = await request('tools/call', { name: 'search_messages', arguments: { query: 'MOT' } });
+    assert.equal(JSON.parse(focusedSearch.result.content[0].text).length, 1);
+    const restricted = await request('tools/call', { name: 'read_messages', arguments: { chatId: 'future@lid' } });
+    assert.equal(restricted.result.isError, true);
   } finally {
     child.kill();
     fs.rmSync(directory, { recursive: true, force: true });

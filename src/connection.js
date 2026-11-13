@@ -3,6 +3,7 @@ import path from 'node:path';
 import makeWASocket, { DisconnectReason, useMultiFileAuthState, Browsers } from '@whiskeysockets/baileys';
 import pino from 'pino';
 import qrcode from 'qrcode-terminal';
+import { describeMode } from './setup.js';
 
 const logger = pino({ level: 'silent' });
 
@@ -52,7 +53,8 @@ export async function connect(store) {
       if (connection === 'open') {
         delay = 2_000;
         reconnectAttempts = 0;
-        console.log('Connected. Run `what2read chats` in another terminal, then `what2read select`. Keep this process running for new messages.');
+        console.log(`Connected. ${describeMode(store)}`);
+        console.log('Run `what2read select` in another terminal to change mode or focused chats. Keep this process running for new messages.');
         try {
           const groups = await socket.groupFetchAllParticipating();
           store.discover(Object.values(groups).map(group => ({ id: group.id, name: group.subject })));

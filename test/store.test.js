@@ -76,3 +76,76 @@ test('unknown chat cannot be selected', () => {
   const store = fixture();
   assert.throws(() => store.select(['unknown@g.us']), /Unknown chat/);
 });
+
+test('legacy selections stay focused and survive switching modes', () => {
+  const store = fixture();
+  fs.writeFileSync(store.allowFile, JSON.stringify(['uat@g.us']));
+  assert.equal(store.selection().mode, 'focused');
+  assert.deepEqual([...store.allowed()], ['uat@g.us']);
+  store.setMode('all');
+  const second = new Store(store.directory);
+  assert.equal(second.selection().mode, 'all');
+  assert.equal(second.selectedChats().length, 2);
+  store.setMode('focused');
+  assert.deepEqual([...second.allowed()], ['uat@g.us']);
+});
+
+test('all mode captures existing and future chats, including history-only chats', () => {
+  const store = fixture();
+  const listener = new Store(store.directory);
+  store.setMode('all');
+  for (const id of ['uat@g.us', 'private@s.whatsapp.net', 'new@lid', 'new-group@g.us']) {
+    assert.equal(listener.capture(message(id, id, 'bank account')), true);
+    assert.equal(store.read(id).length, 1);
+  }
+  assert.equal(store.search('BANK').length, 4);
+  assert.equal(store.search('bank', { chatId: 'new@lid' }).length, 1);
+  assert.equal(store.selectedChats().length, 4);
+  store.discover([{ id: 'later@s.whatsapp.net', name: 'Later' }]);
+  assert.equal(listener.allowed().has('later@s.whatsapp.net'), true);
+  assert.equal(fs.statSync(store.allowFile).mode & 0o777, 0o600);
+});
+
+test('switching back to focused immediately restricts capture and archived results', () => {
+  const store = fixture();
+  store.select(['uat@g.us']);
+  const second = new Store(store.directory);
+  store.setMode('all');
+  second.capture(message('a', 'uat@g.us', 'bank group'));
+  second.capture(message('b', 'private@s.whatsapp.net', 'bank private'));
+  store.setMode('focused');
+  assert.deepEqual(second.search('bank').map(row => row.chatId), ['uat@g.us']);
+  assert.throws(() => second.read('private@s.whatsapp.net'), /not selected/);
+  assert.throws(() => second.search('bank', { chatId: 'private@s.whatsapp.net' }), /not selected/);
+  assert.equal(second.capture(message('c', 'private@s.whatsapp.net', 'bank new')), false);
+  store.select([]);
+  assert.deepEqual(second.search('bank'), []);
+  // Changing mode doesn't erase the archive or invent missed history.
+  store.setMode('all');
+  assert.equal(second.search('bank').length, 2);
+});
+
+test('all mode excludes status, broadcasts, newsletters and invalid IDs', () => {
+  const store = fixture();
+  store.setMode('all');
+  for (const id of ['status@broadcast', 'list@broadcast', 'channel@newsletter', 'invalid', '@lid']) {
+    store.discover([{ id }]);
+    assert.equal(store.capture(message('a', id, 'bank')), false);
+    assert.throws(() => store.read(id), /not selected/);
+    assert.equal(store.allowed().has(id), false);
+  }
+  assert.deepEqual(store.search('bank'), []);
+});
+
+test('unconfigured and malformed settings never enable all chats', () => {
+  const store = fixture();
+  assert.equal(store.configured(), false);
+  assert.equal(store.selection().mode, 'focused');
+  assert.equal(store.capture(message('a', 'uat@g.us', 'bank')), false);
+  assert.throws(() => store.setMode('everything'), /Mode must be/);
+  assert.equal(store.configured(), false);
+  for (const value of [null, {}, { mode: 'all' }, { mode: 'all', chatIds: [123] }, { mode: 'unknown', chatIds: [] }]) {
+    fs.writeFileSync(store.allowFile, JSON.stringify(value));
+    assert.throws(() => store.capture(message('a', 'uat@g.us', 'bank')), /Invalid allowed.json/);
+  }
+});

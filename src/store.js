@@ -23,6 +23,14 @@ function jidOf(value) {
   return typeof value === 'string' ? value : value?._serialized || value?.$1 || null;
 }
 
+function isChat(id) {
+  return typeof id === 'string' && /^[^@]+@(g\.us|s\.whatsapp\.net|lid)$/.test(id);
+}
+
+function permits(selection, chatId) {
+  return selection.mode === 'all' ? isChat(chatId) : !!chatId && selection.chatIds.includes(chatId);
+}
+
 function timestampOf(value) {
   const number = Number(value?.toString?.() ?? value);
   return Number.isFinite(number) && number > 0 ? number : Math.floor(Date.now() / 1000);
@@ -62,10 +70,29 @@ export class Store {
     return readJson(this.chatFile, {});
   }
 
-  allowed() {
+  configured() {
+    return fs.existsSync(this.allowFile);
+  }
+
+  selection() {
     const value = readJson(this.allowFile, []);
-    if (!Array.isArray(value) || value.some(id => typeof id !== 'string')) throw new Error('Invalid allowed.json');
-    return new Set(value);
+    // Existing installations store just the focused chat IDs.
+    const selection = Array.isArray(value) ? { mode: 'focused', chatIds: value } : value;
+    if (!selection || !['focused', 'all'].includes(selection.mode) ||
+        !Array.isArray(selection.chatIds) || selection.chatIds.some(id => typeof id !== 'string')) {
+      throw new Error('Invalid allowed.json');
+    }
+    return selection;
+  }
+
+  setMode(mode) {
+    if (!['focused', 'all'].includes(mode)) throw new Error('Mode must be focused or all');
+    writeJson(this.allowFile, { ...this.selection(), mode });
+  }
+
+  allowed() {
+    const selection = this.selection();
+    return new Set(Object.keys(this.chats()).filter(id => permits(selection, id)));
   }
 
   discover(chats) {
@@ -90,7 +117,7 @@ export class Store {
     for (const id of unique) {
       if (!known[id]) throw new Error(`Unknown chat: ${id}. Run connect, then chats.`);
     }
-    writeJson(this.allowFile, unique);
+    writeJson(this.allowFile, { mode: 'focused', chatIds: unique });
     return unique;
   }
 
@@ -119,7 +146,9 @@ export class Store {
 
   capture(message) {
     const chatId = jidOf(message?.key?.remoteJid);
-    if (!chatId || !this.allowed().has(chatId) || !message?.key?.id) return false;
+    if (!permits(this.selection(), chatId) || !message?.key?.id) return false;
+    // History batches can include messages without a corresponding chat entry.
+    this.discover([{ id: chatId }]);
     this.refreshMessages();
     const sender = jidOf(message.key.participant) || (message.key.fromMe ? 'me' : chatId);
     const key = `${chatId}:${message.key.id}:${sender}`;
@@ -148,18 +177,18 @@ export class Store {
   }
 
   read(chatId, { limit = 50, before } = {}) {
-    if (!this.allowed().has(chatId)) throw new Error('Chat is not selected');
+    if (!permits(this.selection(), chatId)) throw new Error('Chat is not selected');
     this.refreshMessages();
     const rows = this.messages.filter(item => item.chatId === chatId && (!before || item.timestamp < before));
     return rows.sort((a, b) => a.timestamp - b.timestamp).slice(-limit);
   }
 
   search(query, { chatId, limit = 50 } = {}) {
-    if (chatId && !this.allowed().has(chatId)) throw new Error('Chat is not selected');
+    const selection = this.selection();
+    if (chatId && !permits(selection, chatId)) throw new Error('Chat is not selected');
     this.refreshMessages();
-    const allowed = this.allowed();
     const needle = query.toLocaleLowerCase();
-    return this.messages.filter(item => allowed.has(item.chatId) && (!chatId || item.chatId === chatId) && item.text.toLocaleLowerCase().includes(needle))
+    return this.messages.filter(item => permits(selection, item.chatId) && (!chatId || item.chatId === chatId) && item.text.toLocaleLowerCase().includes(needle))
       .sort((a, b) => b.timestamp - a.timestamp).slice(0, limit);
   }
 }

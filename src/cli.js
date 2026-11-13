@@ -1,49 +1,32 @@
 #!/usr/bin/env node
-import { createInterface } from 'node:readline/promises';
 import { Store } from './store.js';
+import { describeMode, orderedChats, setup } from './setup.js';
 
 process.umask(0o077);
 
 const usage = `What2Read — locally scoped WhatsApp reader for Codex
 
 Usage:
-  what2read connect         Pair WhatsApp and capture messages from selected chats
+  what2read setup [mode]    Choose focused chats or all chats (focused | all)
+  what2read connect         Pair WhatsApp and capture messages in your chosen mode
   what2read chats           List discovered chats and their selection status
-  what2read select          Choose allowed chats interactively
-  what2read allow <chat-id> Add one discovered chat to the allowed set
-  what2read deny <chat-id>  Remove one chat from the allowed set
+  what2read select          Change mode or focused chats interactively
+  what2read allow <chat-id> Add one discovered chat in focused mode
+  what2read deny <chat-id>  Remove one chat in focused mode
   what2read mcp             Run the read-only MCP server over stdio
 
 Data directory: WHAT2READ_DATA_DIR, or ~/.local/share/what2read`;
 
-function orderedChats(store) {
-  return Object.values(store.chats()).sort((a, b) => Number(b.isGroup) - Number(a.isGroup) || a.name.localeCompare(b.name));
+async function interactiveSetup(store) {
+  if (!process.stdin.isTTY) {
+    throw new Error('Interactive setup requires a terminal. Use `what2read setup focused` or `what2read setup all`, then `allow <chat-id>` for focused chats.');
+  }
+  await setup(store);
 }
 
-async function select(store) {
-  if (!process.stdin.isTTY) throw new Error('Interactive selection requires a terminal. Use `allow <chat-id>` or `deny <chat-id>` instead.');
-  const chats = orderedChats(store);
-  if (!chats.length) {
-    console.log('No chats discovered yet. Start `what2read connect` first.');
-    return;
-  }
-  const allowed = store.allowed();
-  chats.forEach((chat, index) => console.log(`${String(index + 1).padStart(3)} ${allowed.has(chat.id) ? '[x]' : '[ ]'} ${chat.isGroup ? 'Group' : 'Chat '}  ${chat.name} (${chat.id})`));
-  const rl = createInterface({ input: process.stdin, output: process.stdout });
-  try {
-    const answer = (await rl.question('Enter numbers to allow, comma-separated; "none" clears; Enter keeps current: ')).trim();
-    if (!answer) return;
-    if (answer.toLowerCase() === 'none') {
-      store.select([]);
-      console.log('No chats selected.');
-      return;
-    }
-    const numbers = answer.split(',').map(value => Number(value.trim()));
-    if (numbers.some(number => !Number.isInteger(number) || number < 1 || number > chats.length)) throw new Error('Invalid selection. Use numbers shown in the list.');
-    const selected = store.select(numbers.map(number => chats[number - 1].id));
-    console.log(`Selected ${selected.length} chat(s).`);
-  } finally {
-    rl.close();
+function requireFocused(store) {
+  if (store.selection().mode === 'all') {
+    throw new Error('All chats are enabled. Run `what2read setup focused` before changing individual chats.');
   }
 }
 
@@ -55,12 +38,23 @@ async function main() {
   }
   const store = new Store();
   switch (command) {
+    case 'setup':
+      if (id) {
+        store.setMode(id);
+        console.log(describeMode(store));
+        console.log('Only messages received or synced while allowed are saved; earlier history may be missing.');
+      } else {
+        await interactiveSetup(store);
+      }
+      break;
     case 'connect': {
+      if (!store.configured()) await interactiveSetup(store);
       const { connect } = await import('./connection.js');
       await connect(store);
       break;
     }
     case 'chats': {
+      console.log(describeMode(store));
       const allowed = store.allowed();
       const chats = orderedChats(store);
       if (!chats.length) console.log('No chats discovered yet. Start `what2read connect` first.');
@@ -68,16 +62,18 @@ async function main() {
       break;
     }
     case 'select':
-      await select(store);
+      await interactiveSetup(store);
       break;
     case 'allow':
       if (!id) throw new Error('Usage: what2read allow <chat-id>');
-      store.select([...store.allowed(), id]);
+      requireFocused(store);
+      store.select([...store.selection().chatIds, id]);
       console.log(`Allowed ${id}`);
       break;
     case 'deny':
       if (!id) throw new Error('Usage: what2read deny <chat-id>');
-      store.select([...store.allowed()].filter(value => value !== id));
+      requireFocused(store);
+      store.select(store.selection().chatIds.filter(value => value !== id));
       console.log(`Removed ${id}`);
       break;
     case 'mcp': {
