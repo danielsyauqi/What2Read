@@ -14,6 +14,7 @@ export async function connect(store) {
   let delay = 2_000;
   let stopped = false;
   let reconnectAttempts = 0;
+  let qrRounds = 0;
 
   let requestTimer = null;
   const stop = () => {
@@ -88,6 +89,7 @@ export async function connect(store) {
       if (connection === 'open') {
         delay = 2_000;
         reconnectAttempts = 0;
+        qrRounds = 0;
         store.markListener(process.pid);
         clearInterval(requestTimer);
         requestTimer = setInterval(() => {
@@ -108,6 +110,18 @@ export async function connect(store) {
       if (status === DisconnectReason.loggedOut) {
         console.error('WhatsApp unlinked this device. Run `what2read connect` to pair again.');
         process.exitCode = 1;
+        return;
+      }
+      // 408 before pairing means the QR codes ran out unscanned, not a network problem: show fresh ones a few times.
+      if (status === DisconnectReason.timedOut && !state.creds.registered) {
+        qrRounds += 1;
+        if (qrRounds >= 3) {
+          console.error('The QR codes expired before they were scanned. Run `what2read connect` again when your phone is ready.');
+          process.exitCode = 1;
+          return;
+        }
+        console.error('The QR code expired before it was scanned. Showing a new one...');
+        start().catch(error => console.error(`Reconnect failed: ${error.message}`));
         return;
       }
       const reason = Number.isInteger(status) ? ` (status ${status})` : '';
