@@ -48,9 +48,9 @@ what2read chats
 what2read select
 ```
 
-`select` lets you change the mode and, for focused mode, shows numbered discovered chats. Enter the numbers to permit, separated by commas. The new selection replaces the old one; `none` clears it, and Enter keeps your previous focused selection. All mode remembers that selection, so switching back restores it.
+`select` lets you change the mode and, for focused mode, shows numbered discovered chats. Enter the numbers to permit, separated by commas or spaces, with ranges such as `5-7`; this replaces the old selection. Start with `+` to add to the current selection (`+4 9`) or `-` to remove from it (`-2`). `none` clears it, and Enter keeps your previous focused selection. All mode remembers that selection, so switching back restores it.
 
-In focused mode, you can also use `what2read allow <chat-id>` or `what2read deny <chat-id>`. A chat must first appear in `chats` before you can allow it. To change individual chats while in all mode, switch to focused mode first. Groups are fetched after pairing; other chats appear as WhatsApp syncs them or new messages arrive.
+In focused mode, you can also use `what2read allow <chat>...` or `what2read deny <chat>...` with one or more chats, each given by its ID or by a name that matches only one chat (for example `what2read allow "Project group" 1203630000@g.us`). If a name matches several chats, nothing changes and the matches are listed with their IDs. `what2read chats <text>` lists only the chats whose name or ID contains the text. A chat must first appear in `chats` before you can allow it. To change individual chats while in all mode, switch to focused mode first. Groups are fetched after pairing; other chats appear as WhatsApp syncs them or new messages arrive.
 
 Changes to the mode or focused selection take effect for both capture and MCP reads without restarting the updated processes. When upgrading from the original selected-chat-only version, restart the listener and the Codex MCP server before changing scope; the new settings format requires the updated code.
 

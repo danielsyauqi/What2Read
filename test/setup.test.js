@@ -6,7 +6,7 @@ import path from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
 import { afterEach, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { setup } from '../src/setup.js';
+import { parseSelection, setup } from '../src/setup.js';
 import { Store } from '../src/store.js';
 
 const cli = fileURLToPath(new URL('../src/cli.js', import.meta.url));
@@ -122,4 +122,44 @@ test('unconfigured noninteractive connect requires a mode before opening a conne
     assert.match(result.stderr, /what2read setup all/);
     assert.equal(fs.existsSync(path.join(store.directory, 'auth')), false);
   }
+});
+
+test('selection answers accept spaces, ranges, and adding or removing from the current selection', async () => {
+  assert.deepEqual(parseSelection('1,3 5-7', 8), { action: 'replace', numbers: [1, 3, 5, 6, 7] });
+  assert.deepEqual(parseSelection('+ 2, 2', 3), { action: 'add', numbers: [2] });
+  assert.deepEqual(parseSelection('-1-2', 3), { action: 'remove', numbers: [1, 2] });
+  for (const answer of ['0', '4', '3-1', '2-9', 'a', '+', '1;2']) assert.throws(() => parseSelection(answer, 3), /Invalid selection/);
+
+  const store = fixture();
+  store.discover([{ id: 'a@g.us', name: 'Alpha' }, { id: 'b@g.us', name: 'Beta' }, { id: 'c@g.us', name: 'Gamma' }]);
+  await answerSetup(store, ['focused', '1-2']);
+  assert.deepEqual(store.selection().chatIds, ['a@g.us', 'b@g.us']);
+  await answerSetup(store, ['focused', '+3']);
+  assert.deepEqual(store.selection().chatIds, ['a@g.us', 'b@g.us', 'c@g.us']);
+  await answerSetup(store, ['focused', '-1 3']);
+  assert.deepEqual(store.selection().chatIds, ['b@g.us']);
+});
+
+test('CLI allows and removes several chats at once by ID or unique name, and filters the chat list', () => {
+  const store = fixture();
+  store.discover([
+    { id: 'one@g.us', name: 'Abraham Ooi & Partners X ALPHV' },
+    { id: 'two@g.us', name: 'AOP documents' },
+    { id: 'three@g.us', name: 'AOPPJ LFMS System' },
+  ]);
+  const allowed = run(store, 'allow', 'abraham ooi', 'three@g.us');
+  assert.equal(allowed.status, 0, allowed.stderr);
+  assert.deepEqual(store.selection().chatIds, ['one@g.us', 'three@g.us']);
+  // "aop" matches two chats, so nothing changes and both are listed.
+  const ambiguous = run(store, 'allow', 'aop', 'two@g.us');
+  assert.equal(ambiguous.status, 1);
+  assert.match(ambiguous.stderr, /matches 2 chats[\s\S]*AOP documents \(two@g\.us\)/);
+  assert.deepEqual(store.selection().chatIds, ['one@g.us', 'three@g.us']);
+  assert.equal(run(store, 'allow', 'missing').status, 1);
+  assert.equal(run(store, 'deny', 'one@g.us', 'AOPPJ LFMS System').status, 0);
+  assert.deepEqual(store.selection().chatIds, []);
+  const listed = run(store, 'chats', 'aop').stdout;
+  assert.match(listed, /AOP documents/);
+  assert.doesNotMatch(listed, /Abraham/);
+  assert.match(run(store, 'chats', 'nothing').stdout, /No discovered chats match "nothing"/);
 });
