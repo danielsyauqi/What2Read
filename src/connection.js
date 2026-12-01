@@ -15,8 +15,30 @@ export async function connect(store) {
   let stopped = false;
   let reconnectAttempts = 0;
 
-  process.once('SIGINT', () => { stopped = true; process.exit(0); });
-  process.once('SIGTERM', () => { stopped = true; process.exit(0); });
+  let requestTimer = null;
+  const stop = () => {
+    stopped = true;
+    store.markListener(null);
+    process.exit(0);
+  };
+  process.once('SIGINT', stop);
+  process.once('SIGTERM', stop);
+  process.once('exit', () => store.markListener(null));
+
+  // Older messages for one chat, counted back from its earliest saved message. WhatsApp answers through the
+  // same history event as the initial sync, so the answer is saved by the handler below.
+  async function fetchOlder(socket, { chatId, count }) {
+    const oldest = store.oldestMessage(chatId);
+    if (!oldest) return;
+    const fromMe = oldest.fromMe === true || oldest.sender === 'me';
+    const key = { remoteJid: chatId, id: oldest.id, fromMe };
+    if (chatId.endsWith('@g.us') && !fromMe) key.participant = oldest.sender;
+    try {
+      await socket.fetchMessageHistory(Math.min(count, 50), key, oldest.timestamp);
+    } catch (error) {
+      console.error(`Could not ask for older messages: ${error.message}`);
+    }
+  }
 
   // WhatsApp closes the connection with status 405 when the client announces an outdated WhatsApp Web version, and
   // the version bundled with Baileys falls behind. Ask for the current one; keep the bundled one if that fails.
@@ -66,6 +88,11 @@ export async function connect(store) {
       if (connection === 'open') {
         delay = 2_000;
         reconnectAttempts = 0;
+        store.markListener(process.pid);
+        clearInterval(requestTimer);
+        requestTimer = setInterval(() => {
+          for (const request of store.takeHistoryRequests()) fetchOlder(socket, request);
+        }, 2_000);
         console.log(`Connected. ${describeMode(store)}`);
         console.log('Run `what2read select` in another terminal to change mode or focused chats. Keep this process running for new messages.');
         try {
@@ -76,6 +103,7 @@ export async function connect(store) {
         }
       }
       if (connection !== 'close' || stopped) return;
+      clearInterval(requestTimer);
       const status = lastDisconnect?.error?.output?.statusCode;
       if (status === DisconnectReason.loggedOut) {
         console.error('WhatsApp unlinked this device. Run `what2read connect` to pair again.');

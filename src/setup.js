@@ -1,4 +1,5 @@
 import { createInterface } from 'node:readline/promises';
+import { pick } from './picker.js';
 
 export function orderedChats(store) {
   return Object.values(store.chats()).sort((a, b) => Number(b.isGroup) - Number(a.isGroup) || a.name.localeCompare(b.name));
@@ -47,48 +48,66 @@ export function parseSelection(answer, count) {
 }
 
 export function describeMode(store) {
-  return store.selection().mode === 'all'
-    ? 'All chats: capture and search messages from all current and future chats and groups.'
-    : `Focused chats: capture and search messages from ${store.allowed().size} selected chat(s).`;
+  const { mode, saveAll } = store.selection();
+  const shared = mode === 'all'
+    ? 'All chats: Codex can read and search all current and future chats and groups.'
+    : `Focused chats: Codex can read and search ${store.allowed().size} selected chat(s).`;
+  return `${shared} ${saveAll ? 'Every chat is saved on this computer.' : 'Only those chats are saved.'}`;
 }
 
 export async function setup(store, { input = process.stdin, output = process.stdout } = {}) {
   const rl = createInterface({ input, output });
+  const current = store.selection();
+  let chats = [];
   try {
-    output.write('Choose which messages What2Read can capture and expose to Codex:\n');
+    output.write('Choose which chats Codex can read through What2Read:\n');
     output.write('  1. Focused chats — choose specific chats or groups\n');
     output.write('  2. All chats — include current and future chats and groups\n');
-    const current = store.selection();
     const answer = (await rl.question(`Mode [${current.mode}]: `)).trim().toLowerCase();
     const mode = !answer ? current.mode : ({ '1': 'focused', '2': 'all', focused: 'focused', all: 'all' })[answer];
     if (!['focused', 'all'].includes(mode)) throw new Error('Invalid mode. Choose 1 (focused) or 2 (all).');
+    // Saving every chat keeps its history, so a chat can be shared later without missing what came before.
+    const save = (await rl.question(`Save every chat on this computer, even ones Codex can't read? (y/n) [${current.saveAll ? 'y' : 'n'}]: `)).trim().toLowerCase();
+    if (save && !['y', 'yes', 'n', 'no'].includes(save)) throw new Error('Invalid answer. Choose y or n.');
     if (mode === 'all') {
       store.setMode('all');
     } else {
-      const chats = orderedChats(store);
+      chats = orderedChats(store);
       if (!chats.length) {
         store.setMode('focused');
         output.write('No chats discovered yet. Run `what2read connect`, then `what2read select` in another terminal to choose chats.\n');
-      } else {
-        const focused = new Set(current.chatIds);
-        chats.forEach((chat, index) => output.write(`${String(index + 1).padStart(3)} ${focused.has(chat.id) ? '[x]' : '[ ]'} ${chat.isGroup ? 'Group' : 'Chat '}  ${chat.name} (${chat.id})\n`));
-        const selection = (await rl.question('Enter numbers or ranges to allow (1,3 5-7) to replace the selection, +numbers to add, -numbers to remove; "none" clears; Enter keeps your focused selection: ')).trim();
-        if (!selection) {
-          store.setMode('focused');
-        } else if (selection.toLowerCase() === 'none') {
-          store.select([]);
-        } else {
-          const { action, numbers } = parseSelection(selection, chats.length);
-          const ids = numbers.map(number => chats[number - 1].id);
-          if (action === 'replace') store.select(ids);
-          else if (action === 'add') store.select([...current.chatIds, ...ids]);
-          else store.select(current.chatIds.filter(id => !ids.includes(id)));
-        }
+      } else if (!input.isTTY) {
+        await numberedSelection(store, rl, output, chats, current);
       }
     }
-    output.write(`${describeMode(store)}\n`);
-    output.write('Only messages received or synced while allowed are saved; earlier history may be missing.\n');
+    if (save) store.setSaveAll(save.startsWith('y'));
   } finally {
     rl.close();
+  }
+  // In a terminal, focused chats are chosen in the filterable picker once the questions are done.
+  if (store.selection().mode === 'focused' && chats.length && input.isTTY) {
+    const ids = await pick({ chats, selectedIds: current.chatIds, counts: store.savedCounts(), input, output });
+    if (ids) store.select(ids);
+    else output.write('Picker cancelled; your focused selection is unchanged.\n');
+    if (!ids) store.setMode('focused');
+  }
+  output.write(`${describeMode(store)}\n`);
+  output.write('Only messages received or synced while saved are kept; earlier history may be missing.\n');
+}
+
+async function numberedSelection(store, rl, output, chats, current) {
+  const focused = new Set(current.chatIds);
+  chats.forEach((chat, index) => output.write(`${String(index + 1).padStart(3)} ${focused.has(chat.id) ? '[x]' : '[ ]'} ${chat.isGroup ? 'Group' : 'Chat '}  ${chat.name} (${chat.id})\n`));
+  const selection = (await rl.question('Enter numbers or ranges to allow (1,3 5-7) to replace the selection, +numbers to add, -numbers to remove; "none" clears; Enter keeps your focused selection: ')).trim();
+  if (!selection) {
+    store.setMode('focused');
+  } else if (selection.toLowerCase() === 'none') {
+    store.select([]);
+  } else {
+    const { action, numbers } = parseSelection(selection, chats.length);
+    const ids = numbers.map(number => chats[number - 1].id);
+    if (action === 'replace') store.select(ids);
+    else if (action === 'add') store.select([...current.chatIds, ...ids]);
+    else store.select(current.chatIds.filter(id => !ids.includes(id)));
   }
 }

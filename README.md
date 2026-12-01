@@ -28,33 +28,59 @@ what2read setup
 what2read connect
 ```
 
-Setup offers two modes:
+Setup asks two things:
 
-- **Focused chats** — capture and expose only the chats or groups you select. This is the default, and existing selections keep this behavior.
-- **All chats** — capture and expose messages from all current and future personal chats and groups. You can choose this before pairing, so messages in the initial history sync are eligible for capture. Status updates, broadcast lists and channels are excluded.
+- **Which chats Codex can read** — *focused chats* (only the chats or groups you pick; the default) or *all chats* (every current and future personal chat and group; status updates, broadcast lists and channels are excluded).
+- **Whether to save every chat on this computer** — saving every chat keeps its messages locally, like WhatsApp Web, so you can share a chat with Codex later without missing what came before. Codex still reads only the chats you chose. Answer before pairing: WhatsApp sends its history sync only when a device is first linked.
 
 On a first run, `connect` also opens setup automatically if you have not chosen a mode. For scripts or a terminal without interactive input, choose explicitly:
 
 ```sh
-what2read setup all
-# Or keep a focused selection:
-what2read setup focused
+what2read setup focused   # or: what2read setup all
+what2read save all        # or: what2read save shared
 ```
 
-`connect` prints a QR code when pairing is needed. On your phone, open **WhatsApp → Linked devices → Link a device** and scan it. Leave `connect` running to capture new messages. For focused mode, wait for chats to appear, then use a second terminal:
+`connect` prints a QR code when pairing is needed. On your phone, open **WhatsApp → Linked devices → Link a device** and scan it. Leave `connect` running to keep saving new messages. Once chats appear, use a second terminal.
+
+### Choose chats
 
 ```sh
-what2read chats
 what2read select
 ```
 
-`select` lets you change the mode and, for focused mode, shows numbered discovered chats. Enter the numbers to permit, separated by commas or spaces, with ranges such as `5-7`; this replaces the old selection. Start with `+` to add to the current selection (`+4 9`) or `-` to remove from it (`-2`). `none` clears it, and Enter keeps your previous focused selection. All mode remembers that selection, so switching back restores it.
+In a terminal, `select` opens a picker: type to filter chats by name or ID, move with ↑/↓, tick or untick a chat with **Tab**, tick every shown chat with **Ctrl-A**, and save with **Enter** (**Esc** cancels). Spaces type into the filter, so names such as "Abraham Ooi" work. Without a terminal, `select` shows numbered chats instead: enter numbers or ranges (`1,3 5-7`) to replace the selection, `+4 9` to add, `-2` to remove, or `none`.
 
-In focused mode, you can also use `what2read allow <chat>...` or `what2read deny <chat>...` with one or more chats, each given by its ID or by a name that matches only one chat (for example `what2read allow "Project group" 1203630000@g.us`). If a name matches several chats, nothing changes and the matches are listed with their IDs. `what2read chats <text>` lists only the chats whose name or ID contains the text. A chat must first appear in `chats` before you can allow it. To change individual chats while in all mode, switch to focused mode first. Groups are fetched after pairing; other chats appear as WhatsApp syncs them or new messages arrive.
+You can also change chats directly with one or more IDs or unique names, and list chats matching some text:
 
-Changes to the mode or focused selection take effect for both capture and MCP reads without restarting the updated processes. When upgrading from the original selected-chat-only version, restart the listener and the Codex MCP server before changing scope; the new settings format requires the updated code.
+```sh
+what2read allow "Project group" 1203630000@g.us
+what2read deny "Old group"
+what2read chats project
+```
 
-Only messages received or synced **while their chat is enabled** are saved. Focused mode saves nothing until chats are selected; all mode includes newly discovered chats automatically. Enabling all chats does not recover previously skipped messages or guarantee complete history. To keep receiving new messages, leave `connect` running (for example in a terminal or a local process manager). The MCP process can read the local archive even when `connect` is stopped.
+If a name matches several chats, nothing changes and the matches are listed with their IDs. To change individual chats while in all mode, switch to focused mode first. Groups are fetched after pairing; other chats appear as WhatsApp syncs them or new messages arrive.
+
+### Search and read
+
+```sh
+what2read search "bank login" --since 2026-11-01
+what2read search invoice --chat "Project group" --limit 20
+what2read read "Project group"
+```
+
+`search` lists matching messages newest first; `read` shows a chat's messages oldest first. Both cover the chats Codex can read; add `--all` to include every saved chat for your own lookups. (Local files are readable by any program you run, so treat `--all` as your own view, not a security boundary.)
+
+### Older messages
+
+```sh
+what2read history "Project group"
+```
+
+With `connect` running, `history` asks your phone for up to 50 messages older than the earliest saved one in that chat, like scrolling up in WhatsApp Web. Run it again to go further back. Your phone must be online, and WhatsApp decides how much it sends.
+
+Changes to the mode, chats or save setting take effect for both saving and MCP reads without restarting. When upgrading from an older version, restart the listener and the Codex MCP server.
+
+Only messages received or synced **while saved** are kept; turning saving on later does not recover skipped messages, though `history` can ask for some of them. The MCP process can read the local archive even when `connect` is stopped.
 
 ## Connect Codex
 
@@ -78,9 +104,9 @@ The MCP server only opens local data files. It never opens a WhatsApp connection
 ## Privacy and limits
 
 - Everything is stored locally, unencrypted, under `~/.local/share/what2read` by default. Set `WHAT2READ_DATA_DIR` to use a different location. The auth directory and data files should stay private; do not add them to a repository or backup them into a public location.
-- Chat names/IDs are discovered locally. Message text is archived for selected chats in focused mode, or all personal chats and groups in all mode. Deselecting a chat or switching back to focused mode immediately removes excluded messages from MCP results, though their old local archive remains on disk. To erase old archived data, stop both processes and delete the data directory.
+- Chat names/IDs are discovered locally. Message text is archived for the chats Codex can read, or for every personal chat and group when saving every chat is on. Deselecting a chat or switching back to focused mode immediately removes excluded messages from MCP results, though their local archive remains on disk. To erase archived data, stop both processes and delete the data directory.
 - Text and captions are stored; images, attachments, voice recordings, reactions and quoted-message context are not downloaded or transcribed. Full historical sync is best effort and may be incomplete. WhatsApp may prevent linked devices from accessing restricted chats.
-- The archive is a simple NDJSON file, loaded into memory for searches. All mode can grow it much faster than a focused selection; a large account may need database storage and retention controls in a later version.
+- The archive is a simple NDJSON file, loaded into memory for searches. Saving every chat (or all mode) can grow it much faster than a focused selection; a large account may need database storage and retention controls in a later version.
 
 ## Development
 

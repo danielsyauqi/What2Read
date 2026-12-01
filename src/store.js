@@ -27,8 +27,14 @@ function isChat(id) {
   return typeof id === 'string' && /^[^@]+@(g\.us|s\.whatsapp\.net|lid)$/.test(id);
 }
 
+// Sharing: the chats Codex may read through MCP, and the CLI shows by default.
 function permits(selection, chatId) {
   return selection.mode === 'all' ? isChat(chatId) : !!chatId && selection.chatIds.includes(chatId);
+}
+
+// Saving: with saveAll every chat is archived on this computer, though only shared chats reach Codex.
+function saves(selection, chatId) {
+  return selection.saveAll ? isChat(chatId) : permits(selection, chatId);
 }
 
 function timestampOf(value) {
@@ -79,15 +85,21 @@ export class Store {
     // Existing installations store just the focused chat IDs.
     const selection = Array.isArray(value) ? { mode: 'focused', chatIds: value } : value;
     if (!selection || !['focused', 'all'].includes(selection.mode) ||
-        !Array.isArray(selection.chatIds) || selection.chatIds.some(id => typeof id !== 'string')) {
+        !Array.isArray(selection.chatIds) || selection.chatIds.some(id => typeof id !== 'string') ||
+        (selection.saveAll !== undefined && typeof selection.saveAll !== 'boolean')) {
       throw new Error('Invalid allowed.json');
     }
-    return selection;
+    return { mode: selection.mode, chatIds: selection.chatIds, saveAll: selection.saveAll === true };
   }
 
   setMode(mode) {
     if (!['focused', 'all'].includes(mode)) throw new Error('Mode must be focused or all');
     writeJson(this.allowFile, { ...this.selection(), mode });
+  }
+
+  setSaveAll(saveAll) {
+    if (typeof saveAll !== 'boolean') throw new Error('Save setting must be all or shared');
+    writeJson(this.allowFile, { ...this.selection(), saveAll });
   }
 
   allowed() {
@@ -117,7 +129,7 @@ export class Store {
     for (const id of unique) {
       if (!known[id]) throw new Error(`Unknown chat: ${id}. Run connect, then chats.`);
     }
-    writeJson(this.allowFile, { mode: 'focused', chatIds: unique });
+    writeJson(this.allowFile, { ...this.selection(), mode: 'focused', chatIds: unique });
     return unique;
   }
 
@@ -146,7 +158,7 @@ export class Store {
 
   capture(message) {
     const chatId = jidOf(message?.key?.remoteJid);
-    if (!permits(this.selection(), chatId) || !message?.key?.id) return false;
+    if (!saves(this.selection(), chatId) || !message?.key?.id) return false;
     // History batches can include messages without a corresponding chat entry.
     this.discover([{ id: chatId }]);
     this.refreshMessages();
@@ -160,6 +172,7 @@ export class Store {
       chatId,
       sender,
       senderName: String(message.pushName || '').slice(0, 200),
+      fromMe: message.key.fromMe === true,
       timestamp: timestampOf(message.messageTimestamp),
       kind: detail.kind,
       text: detail.text,
@@ -176,19 +189,99 @@ export class Store {
     return [...this.allowed()].map(id => known[id]).filter(Boolean);
   }
 
-  read(chatId, { limit = 50, before } = {}) {
-    if (!permits(this.selection(), chatId)) throw new Error('Chat is not selected');
+  /** Shared chats only, unless `everything` (the local CLI's --all) asks for every saved chat. */
+  visible(chatId, everything = false) {
+    return everything ? isChat(chatId) : permits(this.selection(), chatId);
+  }
+
+  read(chatId, { limit = 50, before, everything = false } = {}) {
+    if (!this.visible(chatId, everything)) throw new Error('Chat is not selected');
     this.refreshMessages();
     const rows = this.messages.filter(item => item.chatId === chatId && (!before || item.timestamp < before));
     return rows.sort((a, b) => a.timestamp - b.timestamp).slice(-limit);
   }
 
-  search(query, { chatId, limit = 50 } = {}) {
+  search(query, { chatId, limit = 50, since, everything = false } = {}) {
+    if (chatId && !this.visible(chatId, everything)) throw new Error('Chat is not selected');
     const selection = this.selection();
-    if (chatId && !permits(selection, chatId)) throw new Error('Chat is not selected');
+    const shown = id => (everything ? isChat(id) : permits(selection, id));
     this.refreshMessages();
     const needle = query.toLocaleLowerCase();
-    return this.messages.filter(item => permits(selection, item.chatId) && (!chatId || item.chatId === chatId) && item.text.toLocaleLowerCase().includes(needle))
+    return this.messages.filter(item => shown(item.chatId) && (!chatId || item.chatId === chatId) && (!since || item.timestamp >= since)
+      && item.text.toLocaleLowerCase().includes(needle))
       .sort((a, b) => b.timestamp - a.timestamp).slice(0, limit);
+  }
+
+  /** Saved message counts per chat, for the chat picker. */
+  savedCounts() {
+    this.refreshMessages();
+    const counts = {};
+    for (const item of this.messages) counts[item.chatId] = (counts[item.chatId] || 0) + 1;
+    return counts;
+  }
+
+  /** The earliest saved message of a chat: WhatsApp sends older history counting back from it. */
+  oldestMessage(chatId) {
+    this.refreshMessages();
+    let oldest = null;
+    for (const item of this.messages) {
+      if (item.chatId === chatId && (!oldest || item.timestamp < oldest.timestamp)) oldest = item;
+    }
+    return oldest;
+  }
+
+  // The listener owns the only WhatsApp connection, so other commands leave history requests for it.
+  get requestDirectory() {
+    return path.join(this.directory, 'history-requests');
+  }
+
+  requestHistory(chatId, count) {
+    fs.mkdirSync(this.requestDirectory, { recursive: true, mode: 0o700 });
+    const file = path.join(this.requestDirectory, `${Date.now()}-${process.pid}.json`);
+    writeJson(file, { chatId, count });
+    return file;
+  }
+
+  takeHistoryRequests() {
+    let names;
+    try {
+      names = fs.readdirSync(this.requestDirectory).filter(name => name.endsWith('.json')).sort();
+    } catch (error) {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    }
+    const requests = [];
+    for (const name of names) {
+      const file = path.join(this.requestDirectory, name);
+      try {
+        const request = JSON.parse(fs.readFileSync(file, 'utf8'));
+        if (isChat(request?.chatId) && Number.isInteger(request.count) && request.count > 0) requests.push(request);
+      } catch {
+        // A request still being written is picked up next time.
+        continue;
+      }
+      fs.rmSync(file, { force: true });
+    }
+    return requests;
+  }
+
+  get listenerFile() {
+    return path.join(this.directory, 'listener.pid');
+  }
+
+  markListener(pid) {
+    if (pid) writeJson(this.listenerFile, { pid });
+    else fs.rmSync(this.listenerFile, { force: true });
+  }
+
+  listenerRunning() {
+    const pid = readJson(this.listenerFile, null)?.pid;
+    if (!Number.isInteger(pid)) return false;
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
   }
 }

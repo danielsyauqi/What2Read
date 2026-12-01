@@ -28,7 +28,11 @@ async function answerSetup(store, answers) {
     write(chunk, encoding, callback) {
       const text = chunk.toString();
       transcript += text;
-      if (text.startsWith('Mode [') || text.startsWith('Enter numbers')) {
+      if (text.startsWith('Save every chat')) {
+        // Enter keeps the current save setting unless the test answers it with "save:<answer>".
+        const answer = answers[0]?.startsWith('save:') ? answers.shift().slice(5) : '';
+        setImmediate(() => input.write(`${answer}\n`));
+      } else if (text.startsWith('Mode [') || text.startsWith('Enter numbers')) {
         assert.ok(answers.length, 'Unexpected setup question');
         const answer = answers.shift();
         setImmediate(() => input.write(`${answer}\n`));
@@ -68,7 +72,7 @@ test('first focused setup defaults to no capture until chats are selected', asyn
   const transcript = await answerSetup(store, ['']);
   assert.match(transcript, /No chats discovered yet/);
   assert.equal(store.configured(), true);
-  assert.deepEqual(store.selection(), { mode: 'focused', chatIds: [] });
+  assert.deepEqual(store.selection(), { mode: 'focused', chatIds: [], saveAll: false });
 });
 
 test('interactive focused selection, mode switching, defaults and clearing', async () => {
@@ -82,7 +86,7 @@ test('interactive focused selection, mode switching, defaults and clearing', asy
   await answerSetup(store, ['focused', '']);
   assert.equal(store.allowed().size, 2);
   await answerSetup(store, ['', 'none']);
-  assert.deepEqual(store.selection(), { mode: 'focused', chatIds: [] });
+  assert.deepEqual(store.selection(), { mode: 'focused', chatIds: [], saveAll: false });
 });
 
 test('invalid interactive input leaves the previous scope intact', async () => {
@@ -162,4 +166,44 @@ test('CLI allows and removes several chats at once by ID or unique name, and fil
   assert.match(listed, /AOP documents/);
   assert.doesNotMatch(listed, /Abraham/);
   assert.match(run(store, 'chats', 'nothing').stdout, /No discovered chats match "nothing"/);
+});
+
+test('setup asks whether to save every chat, and save all|shared changes it later', async () => {
+  const store = fixture();
+  store.discover([{ id: 'one@g.us', name: 'One' }]);
+  await answerSetup(store, ['focused', 'save:y', '1']);
+  assert.deepEqual(store.selection(), { mode: 'focused', chatIds: ['one@g.us'], saveAll: true });
+  await assert.rejects(answerSetup(store, ['focused', 'save:maybe']), /Invalid answer/);
+  assert.equal(run(store, 'save', 'shared').status, 0);
+  assert.equal(store.selection().saveAll, false);
+  assert.match(run(store, 'save', 'all').stdout, /Every chat is saved/);
+  assert.equal(run(store, 'save', 'everything').status, 1);
+});
+
+test('CLI search and read show shared chats by default and every saved chat with --all', () => {
+  const store = fixture();
+  store.discover([{ id: 'shared@g.us', name: 'Shared group' }, { id: 'private@lid', name: 'Private' }]);
+  store.select(['shared@g.us']);
+  store.setSaveAll(true);
+  const message = (id, chat, text, timestamp) => ({ key: { id, remoteJid: chat }, pushName: 'Client', messageTimestamp: timestamp, message: { conversation: text } });
+  store.capture(message('a', 'shared@g.us', 'Maybank login details', Date.parse('2026-11-01T10:00:00') / 1000));
+  store.capture(message('b', 'private@lid', 'Maybank private note', Date.parse('2026-11-20T10:00:00') / 1000));
+  const shared = run(store, 'search', 'maybank');
+  assert.match(shared.stdout, /Shared group · Client: Maybank login details/);
+  assert.doesNotMatch(shared.stdout, /private note/);
+  const everything = run(store, 'search', 'maybank', '--all').stdout;
+  assert.match(everything, /Private · Client: Maybank private note[\s\S]*Shared group/);
+  assert.doesNotMatch(run(store, 'search', 'maybank', '--all', '--since', '2026-11-10').stdout, /login details/);
+  assert.match(run(store, 'search', 'maybank', '--all', '--chat', 'Private').stdout, /private note/);
+  assert.match(run(store, 'search', 'nothing').stdout, /Add --all/);
+  assert.match(run(store, 'read', 'Shared group').stdout, /2026-11-01 10:00  Client: Maybank login details/);
+  assert.match(run(store, 'read', 'Private').stderr, /not selected/);
+  assert.match(run(store, 'read', 'Private', '--all').stdout, /private note/);
+  assert.match(run(store, 'search', 'x', '--since', '30/11').stderr, /--since must be a date/);
+  assert.match(run(store, 'search', 'x', '--bogus').stderr, /Unknown option/);
+  // History needs a saved message to count back from and the running listener.
+  assert.match(run(store, 'history', 'Shared group', '--count', '51').stderr, /--count must be/);
+  assert.match(run(store, 'history', 'Shared group').stderr, /Start `what2read connect` first/);
+  store.discover([{ id: 'empty@g.us', name: 'Empty' }]);
+  assert.match(run(store, 'history', 'Empty').stderr, /No saved message/);
 });

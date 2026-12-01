@@ -149,3 +149,49 @@ test('unconfigured and malformed settings never enable all chats', () => {
     assert.throws(() => store.capture(message('a', 'uat@g.us', 'bank')), /Invalid allowed.json/);
   }
 });
+
+test('saving every chat keeps unshared chats on disk but out of shared reads and searches', () => {
+  const store = fixture();
+  store.select(['uat@g.us']);
+  store.setSaveAll(true);
+  const listener = new Store(store.directory);
+  assert.equal(listener.capture(message('a', 'uat@g.us', 'bank login shared')), true);
+  assert.equal(listener.capture(message('b', 'private@s.whatsapp.net', 'bank login private')), true);
+  // Codex (MCP) and the CLI's default see only the shared chat.
+  assert.deepEqual(store.search('bank').map(row => row.chatId), ['uat@g.us']);
+  assert.throws(() => store.read('private@s.whatsapp.net'), /not selected/);
+  assert.deepEqual(store.selectedChats().map(chat => chat.id), ['uat@g.us']);
+  // The local CLI's --all reaches every saved chat.
+  assert.equal(store.search('bank', { everything: true }).length, 2);
+  assert.equal(store.read('private@s.whatsapp.net', { everything: true }).length, 1);
+  assert.deepEqual(store.savedCounts(), { 'uat@g.us': 1, 'private@s.whatsapp.net': 1 });
+  // Changing the shared chats keeps the save setting.
+  store.select([]);
+  assert.equal(store.selection().saveAll, true);
+  store.setSaveAll(false);
+  assert.equal(listener.capture(message('c', 'private@s.whatsapp.net', 'not saved now')), false);
+  assert.throws(() => store.setSaveAll('yes'), /Save setting/);
+  fs.writeFileSync(store.allowFile, JSON.stringify({ mode: 'focused', chatIds: [], saveAll: 'yes' }));
+  assert.throws(() => store.selection(), /Invalid allowed.json/);
+});
+
+test('history requests pass from the CLI to the listener, counted back from the oldest saved message', () => {
+  const store = fixture();
+  store.select(['uat@g.us']);
+  store.capture(message('newer', 'uat@g.us', 'Newer', 300));
+  store.capture({ ...message('older', 'uat@g.us', 'Older', 100), key: { id: 'older', remoteJid: 'uat@g.us', fromMe: true } });
+  const oldest = store.oldestMessage('uat@g.us');
+  assert.equal(oldest.id, 'older');
+  assert.equal(oldest.fromMe, true);
+  assert.equal(store.oldestMessage('private@s.whatsapp.net'), null);
+  store.requestHistory('uat@g.us', 50);
+  fs.writeFileSync(path.join(store.requestDirectory, 'broken.json'), '{"chatId": "not a chat", "count": 5}');
+  const listener = new Store(store.directory);
+  assert.deepEqual(listener.takeHistoryRequests(), [{ chatId: 'uat@g.us', count: 50 }]);
+  assert.deepEqual(listener.takeHistoryRequests(), []);
+  assert.equal(store.listenerRunning(), false);
+  store.markListener(process.pid);
+  assert.equal(listener.listenerRunning(), true);
+  store.markListener(null);
+  assert.equal(listener.listenerRunning(), false);
+});
