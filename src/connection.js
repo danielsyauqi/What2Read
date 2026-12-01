@@ -8,6 +8,10 @@ import { describeMode } from './setup.js';
 const logger = pino({ level: 'silent' });
 
 export async function connect(store) {
+  // WhatsApp allows one connection per linked device; a second listener would keep replacing the first (status 440).
+  if (store.listenerRunning()) {
+    throw new Error('What2Read is already connected in another terminal. Use that one, or stop it (Ctrl-C) before starting another.');
+  }
   const authDirectory = path.join(store.directory, 'auth');
   fs.mkdirSync(authDirectory, { recursive: true, mode: 0o700 });
   fs.chmodSync(authDirectory, 0o700);
@@ -19,12 +23,12 @@ export async function connect(store) {
   let requestTimer = null;
   const stop = () => {
     stopped = true;
-    store.markListener(null);
+    store.clearListener();
     process.exit(0);
   };
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
-  process.once('exit', () => store.markListener(null));
+  process.once('exit', () => store.clearListener());
 
   // Older messages for one chat, counted back from its earliest saved message. WhatsApp answers through the
   // same history event as the initial sync, so the answer is saved by the handler below.
@@ -123,6 +127,12 @@ export async function connect(store) {
         console.error('The QR code expired before it was scanned. Showing a new one...');
         start().catch(error => console.error(`Reconnect failed: ${error.message}`));
         return;
+      }
+      if (status === DisconnectReason.connectionReplaced) {
+        console.error('Another What2Read listener took over this WhatsApp connection (status 440). Stopping this one.');
+        store.clearListener();
+        process.exitCode = 1;
+        process.exit();
       }
       const reason = Number.isInteger(status) ? ` (status ${status})` : '';
       if (reconnectAttempts >= 4) {

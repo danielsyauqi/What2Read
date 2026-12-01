@@ -270,8 +270,12 @@ export class Store {
   }
 
   markListener(pid) {
-    if (pid) writeJson(this.listenerFile, { pid });
-    else fs.rmSync(this.listenerFile, { force: true });
+    writeJson(this.listenerFile, { pid });
+  }
+
+  /** Clears the listener record only if it is still this process's, so a newer listener keeps its own. */
+  clearListener(pid = process.pid) {
+    if (readJson(this.listenerFile, null)?.pid === pid) fs.rmSync(this.listenerFile, { force: true });
   }
 
   listenerRunning() {
@@ -280,8 +284,9 @@ export class Store {
     try {
       process.kill(pid, 0);
       return true;
-    } catch {
-      return false;
+    } catch (error) {
+      // EPERM: the process exists but belongs to someone this process may not signal.
+      return error.code === 'EPERM';
     }
   }
 }

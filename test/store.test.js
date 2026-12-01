@@ -192,6 +192,13 @@ test('history requests pass from the CLI to the listener, counted back from the 
   assert.equal(store.listenerRunning(), false);
   store.markListener(process.pid);
   assert.equal(listener.listenerRunning(), true);
-  store.markListener(null);
+  // Another listener's record is left alone; only the owner clears it.
+  store.clearListener(process.pid + 1);
+  assert.equal(listener.listenerRunning(), true);
+  store.clearListener();
   assert.equal(listener.listenerRunning(), false);
+  // A process that exists but may not be signalled (EPERM) still counts as running.
+  store.markListener(1);
+  assert.equal(listener.listenerRunning(), true);
+  store.clearListener(1);
 });
