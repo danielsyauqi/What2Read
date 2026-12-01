@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import makeWASocket, { DisconnectReason, useMultiFileAuthState, Browsers } from '@whiskeysockets/baileys';
+import makeWASocket, { DisconnectReason, useMultiFileAuthState, Browsers, fetchLatestWaWebVersion } from '@whiskeysockets/baileys';
 import pino from 'pino';
 import qrcode from 'qrcode-terminal';
 import { describeMode } from './setup.js';
@@ -18,9 +18,22 @@ export async function connect(store) {
   process.once('SIGINT', () => { stopped = true; process.exit(0); });
   process.once('SIGTERM', () => { stopped = true; process.exit(0); });
 
+  // WhatsApp closes the connection with status 405 when the client announces an outdated WhatsApp Web version, and
+  // the version bundled with Baileys falls behind. Ask for the current one; keep the bundled one if that fails.
+  async function currentVersion() {
+    try {
+      const { version } = await fetchLatestWaWebVersion();
+      return Array.isArray(version) && version.length === 3 ? version : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   async function start() {
     const { state, saveCreds } = await useMultiFileAuthState(authDirectory);
+    const version = await currentVersion();
     const socket = makeWASocket({
+      ...(version ? { version } : {}),
       auth: state,
       logger,
       browser: Browsers.macOS('Chrome'),
